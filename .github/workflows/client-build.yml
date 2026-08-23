@@ -1,4 +1,4 @@
-name: Build Client
+name: Build Installers
 
 on:
   push:
@@ -128,3 +128,97 @@ jobs:
             dist/${{ matrix.asset_name }}.sha256
             dist/${{ matrix.update_asset_name }}
             dist/${{ matrix.update_asset_name }}.sha256
+
+  package-docker-node:
+    name: Package Docker Node (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+
+    env:
+      ASSET_NAME: Turbo-docker-node-${{ matrix.arch }}.zip
+      IMAGE_NAME: turbo-node:offline-v1
+      PACKAGE_DIR: dist/docker-node-${{ matrix.arch }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build offline Docker image
+        run: |
+          mkdir -p "${PACKAGE_DIR}"
+          docker buildx build \
+            --platform "linux/${{ matrix.arch }}" \
+            --tag "${IMAGE_NAME}" \
+            --output "type=docker,dest=${PACKAGE_DIR}/turbo-node-image.tar" \
+            ./client
+
+      - name: Assemble Docker Node package
+        run: |
+          cp client/deploy/docker/README.md "${PACKAGE_DIR}/README.md"
+          cp client/deploy/docker/docker-compose.yml "${PACKAGE_DIR}/docker-compose.yml"
+          cp client/deploy/docker/.env.example "${PACKAGE_DIR}/.env"
+          sed -i \
+            "s|^TURBO_PLATFORM=.*$|TURBO_PLATFORM=linux/${{ matrix.arch }}|" \
+            "${PACKAGE_DIR}/.env"
+
+          (
+            cd "${PACKAGE_DIR}"
+            sha256sum turbo-node-image.tar > turbo-node-image.tar.sha256
+            docker compose --env-file .env -f docker-compose.yml config --quiet
+          )
+
+          if grep -q '^TURBO_NODE_ID=' "${PACKAGE_DIR}/.env"; then
+            echo 'Docker package must not contain a preconfigured Node ID' >&2
+            exit 1
+          fi
+
+      - name: Verify Docker image metadata
+        run: |
+          docker load -i "${PACKAGE_DIR}/turbo-node-image.tar"
+          actual="$(docker image inspect "${IMAGE_NAME}" \
+            --format '{{.Os}}/{{.Architecture}} {{.Config.User}}')"
+          expected="linux/${{ matrix.arch }} 65532:65532"
+          test "${actual}" = "${expected}" || {
+            echo "Image metadata is ${actual}; expected ${expected}" >&2
+            exit 1
+          }
+
+      - name: Create Docker Node archive and checksum
+        run: |
+          (
+            cd "${PACKAGE_DIR}"
+            zip -9 -r "../${ASSET_NAME}" \
+              .env \
+              README.md \
+              docker-compose.yml \
+              turbo-node-image.tar \
+              turbo-node-image.tar.sha256
+          )
+          (
+            cd dist
+            sha256sum "${ASSET_NAME}" > "${ASSET_NAME}.sha256"
+          )
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET_NAME }}
+          path: |
+            dist/${{ env.ASSET_NAME }}
+            dist/${{ env.ASSET_NAME }}.sha256
+          if-no-files-found: error
+
+      - name: Upload release assets
+        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.release.tag_name || inputs.release_tag || github.ref_name }}
+          files: |
+            dist/${{ env.ASSET_NAME }}
+            dist/${{ env.ASSET_NAME }}.sha256

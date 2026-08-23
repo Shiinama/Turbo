@@ -52,9 +52,9 @@ The Turbo client node is a lightweight process that runs in the background and t
 
 #### Installation
 
-- Download the [latest release](https://github.com/L1shed/Turbo/releases) for your platform.
-- Open the downloaded executable — a new icon will appear in your system tray.
-- The node connects to the configured server automatically.
+- Desktop: download the [latest release](https://github.com/L1shed/Turbo/releases) for your platform and open the application.
+- Docker: download the amd64 or arm64 Docker Node ZIP and follow the [Docker Node instructions](client/deploy/docker/README.md).
+- The node connects to the configured server automatically and creates a unique identity on first start.
 
 ![img.png](.github/assets/img.png)
 You can add multiple nodes as long as they are on different networks/IPs.

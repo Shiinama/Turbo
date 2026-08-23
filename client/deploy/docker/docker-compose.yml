@@ -1,0 +1,18 @@
+services:
+  turbo-node:
+    image: turbo-node:offline-v1
+    platform: ${TURBO_PLATFORM:?TURBO_PLATFORM is required}
+    restart: unless-stopped
+    environment:
+      TURBO_SERVER_URL: ${TURBO_SERVER_URL:?TURBO_SERVER_URL is required}
+    volumes:
+      - turbo-node-data:/var/lib/turbo
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  turbo-node-data:
+    name: turbo-node-data

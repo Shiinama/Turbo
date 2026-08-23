@@ -1,9 +1,12 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Turbo Admin</title>
-    <meta http-equiv="refresh" content="15">
     <style>
+        :root { color-scheme: light; }
+        * { box-sizing: border-box; }
         body { font-family: Arial, sans-serif; margin: 20px; line-height: 1.5; color: #1f2937; }
         h1, h2 { color: #1f2937; }
         h1 { border-bottom: 2px solid #3498db; padding-bottom: 10px; }
@@ -11,13 +14,47 @@
         th, td { padding: 9px; text-align: left; border: 1px solid #ddd; white-space: nowrap; }
         th { background-color: #3498db; color: white; }
         tr:nth-child(even) { background-color: #f7f7f7; }
+        button, input { font: inherit; }
+        button { cursor: pointer; }
         .panel { padding: 14px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; margin: 16px 0 24px; }
         .active { color: #16803c; font-weight: bold; }
         .inactive { color: #9a3412; }
         .muted { color: #64748b; }
-        .warn { color: #9a3412; }
-        .traffic { font-weight: bold; }
+        .warn, .save-status.error { color: #9a3412; }
+        .traffic { font-weight: bold; font-variant-numeric: tabular-nums; }
         code { background: #f1f5f9; padding: 2px 5px; border-radius: 4px; }
+        .table-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+        .table-heading h2 { margin-bottom: 0; }
+        .table-actions { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+        .table-wrap { overflow-x: auto; }
+        .column-editor { position: relative; }
+        .column-editor summary { list-style: none; border: 1px solid #cbd5e1; border-radius: 5px; padding: 7px 11px; background: white; color: #1f2937; cursor: pointer; user-select: none; }
+        .column-editor summary::-webkit-details-marker { display: none; }
+        .column-editor summary::before { content: "⚙"; margin-right: 6px; }
+        .column-menu { position: absolute; z-index: 10; right: 0; top: calc(100% + 6px); min-width: 210px; padding: 12px; color: #1f2937; background: white; border: 1px solid #cbd5e1; border-radius: 6px; box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14); }
+        .column-menu strong { display: block; margin-bottom: 7px; }
+        .column-menu label { display: block; padding: 4px 0; cursor: pointer; }
+        .column-menu input { margin-right: 7px; }
+        .reset-columns { width: 100%; margin-top: 8px; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 4px; background: #f8fafc; }
+        th[data-column="name"], td[data-column="name"] { width: 1%; padding-left: 6px; padding-right: 6px; }
+        .name-form { display: flex; align-items: center; gap: 3px; }
+        .name-input { width: 104px; min-width: 72px; padding: 3px 5px; border: 1px solid #d8dee7; border-radius: 4px; background: transparent; font-size: 0.875rem; }
+        .name-input:focus { border-color: #3498db; outline: 2px solid rgba(52, 152, 219, 0.2); }
+        .save-name { padding: 3px 5px; border: 1px solid transparent; border-radius: 4px; color: #64748b; background: transparent; font-size: 0.75rem; }
+        .save-name:hover, .save-name:focus-visible { border-color: #cbd5e1; background: #f8fafc; color: #1f2937; }
+        .save-name:disabled { cursor: wait; opacity: 0.65; }
+        .save-status { max-width: 100px; overflow: hidden; color: #16803c; font-size: 0.75rem; line-height: 1.2; text-overflow: ellipsis; }
+        .row-actions { display: flex; align-items: center; gap: 3px; }
+        .row-action { padding: 3px 5px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: #64748b; font-size: 0.75rem; }
+        .row-action:hover, .row-action:focus-visible { border-color: #cbd5e1; background: #f8fafc; color: #1f2937; }
+        .delete-node { color: #9a3412; }
+        .row-action:disabled { cursor: not-allowed; color: #94a3b8; opacity: 0.55; }
+        .action-status { color: #9a3412; font-size: 0.75rem; }
+        .is-column-hidden { display: none; }
+        @media (max-width: 720px) {
+            body { margin: 12px; }
+            .table-heading { align-items: flex-start; }
+        }
     </style>
 </head>
 <body>
@@ -34,30 +71,236 @@
     </p>
 </div>
 
-<h2>Client Nodes</h2>
+<div class="table-heading">
+    <h2>Client Nodes</h2>
+    <div class="table-actions">
+        <details class="column-editor">
+            <summary>Edit columns</summary>
+            <div class="column-menu" role="group" aria-label="Visible columns">
+                <strong>Visible columns</strong>
+                <label><input type="checkbox" data-column-toggle="status" checked> Status</label>
+                <label><input type="checkbox" data-column-toggle="name" checked> Name</label>
+                <label><input type="checkbox" data-column-toggle="node-id" checked> Node ID</label>
+                <label><input type="checkbox" data-column-toggle="client-ip" checked> Client Node IP</label>
+                <label><input type="checkbox" data-column-toggle="proxy-link" checked> Proxy Link</label>
+                <label><input type="checkbox" data-column-toggle="username" checked> Username</label>
+                <label><input type="checkbox" data-column-toggle="password" checked> Password</label>
+                <label><input type="checkbox" data-column-toggle="traffic" checked> Outbound Traffic</label>
+                <label><input type="checkbox" data-column-toggle="last-seen" checked> Last Seen</label>
+                <label><input type="checkbox" data-column-toggle="actions" checked> Actions</label>
+                <button type="button" class="reset-columns">Reset columns</button>
+            </div>
+        </details>
+    </div>
+</div>
+
+<div class="table-wrap">
 <table>
+    <thead>
     <tr>
-        <th>Status</th>
-        <th>Node ID</th>
-        <th>Client Node IP</th>
-        <th>Proxy Link</th>
-        <th>Username</th>
-        <th>Password</th>
-        <th>Outbound Traffic</th>
-        <th>Last Seen</th>
+        <th data-column="status">Status</th>
+        <th data-column="name">Name</th>
+        <th data-column="node-id">Node ID</th>
+        <th data-column="client-ip">Client Node IP</th>
+        <th data-column="proxy-link">Proxy Link</th>
+        <th data-column="username">Username</th>
+        <th data-column="password">Password</th>
+        <th data-column="traffic">Outbound Traffic</th>
+        <th data-column="last-seen">Last Seen</th>
+        <th data-column="actions">Actions</th>
     </tr>
+    </thead>
+    <tbody>
     {{range .Nodes}}
-    <tr>
-        <td class="{{if .IsActive}}active{{else}}inactive{{end}}">{{if .IsActive}}active{{else}}inactive{{end}}</td>
-        <td><code>{{.ID}}</code></td>
-        <td>{{.RemoteAddr}}</td>
-        <td>{{if .ProxyLink}}<code>{{.ProxyLink}}</code>{{else}}<span class="muted">waiting for node account</span>{{end}}</td>
-        <td>{{if .ProxyUser}}{{.ProxyUser.Username}}{{end}}</td>
-        <td>{{if .ProxyUser}}{{.ProxyUser.Password}}{{end}}</td>
-        <td class="traffic">{{.OutboundBytes}} bytes</td>
-        <td>{{.LastSeenAt}}</td>
+    <tr data-node-row="{{.ID}}">
+        <td data-column="status" class="{{if .IsActive}}active{{else}}inactive{{end}}">{{if .IsActive}}active{{else}}inactive{{end}}</td>
+        <td data-column="name">
+            <form class="name-form" action="/admin/nodes/name" method="post" data-node-id="{{.ID}}">
+                <input class="name-input" type="text" name="name" value="{{.Name}}" data-max-length="{{maxNodeNameLength}}" placeholder="Add a name" aria-label="Name for node {{.ID}}" autocomplete="off">
+                <button class="save-name" type="submit">Save</button>
+                <span class="save-status" role="status" aria-live="polite"></span>
+            </form>
+        </td>
+        <td data-column="node-id"><code>{{.ID}}</code></td>
+        <td data-column="client-ip">{{.RemoteAddr}}</td>
+        <td data-column="proxy-link">{{if .ProxyLink}}<code>{{.ProxyLink}}</code>{{else}}<span class="muted">waiting for node account</span>{{end}}</td>
+        <td data-column="username">{{if .ProxyUser}}{{.ProxyUser.Username}}{{end}}</td>
+        <td data-column="password">{{if .ProxyUser}}{{.ProxyUser.Password}}{{end}}</td>
+        <td data-column="traffic" class="traffic">{{formatGB .OutboundBytes}}</td>
+        <td data-column="last-seen"><time class="last-seen" datetime="{{.LastSeenAt.Format "2006-01-02T15:04:05.999999999Z07:00"}}">{{.LastSeenAt.Format "Jan 2, 2006 15:04 MST"}}</time></td>
+        <td data-column="actions">
+            <div class="row-actions">
+                <button type="button" class="row-action delete-node" data-active="{{.IsActive}}" {{if .IsActive}}disabled title="Active nodes cannot be deleted"{{else}}title="Delete this inactive node record"{{end}}>Delete</button>
+                <span class="action-status" role="status" aria-live="polite"></span>
+            </div>
+        </td>
     </tr>
     {{end}}
+    </tbody>
 </table>
+</div>
+
+<script>
+(() => {
+    const columnStorageKey = "turbo-admin-hidden-columns-v1";
+    const toggles = Array.from(document.querySelectorAll("[data-column-toggle]"));
+
+    const readStoredStringArray = key => {
+        try {
+            const value = JSON.parse(localStorage.getItem(key) || "[]");
+            return Array.isArray(value) ? value.filter(item => typeof item === "string") : [];
+        } catch (_) {
+            return [];
+        }
+    };
+
+    const storeStringArray = (key, values) => {
+        try {
+            if (values.length === 0) {
+                localStorage.removeItem(key);
+            } else {
+                localStorage.setItem(key, JSON.stringify(values));
+            }
+        } catch (_) {
+            // Table controls still work for this page load when storage is unavailable.
+        }
+    };
+
+    const applyHiddenColumns = hiddenColumns => {
+        const hidden = new Set(hiddenColumns);
+        document.querySelectorAll("[data-column]").forEach(cell => {
+            cell.classList.toggle("is-column-hidden", hidden.has(cell.dataset.column));
+        });
+        toggles.forEach(toggle => {
+            toggle.checked = !hidden.has(toggle.dataset.columnToggle);
+        });
+    };
+
+    let hiddenColumns = readStoredStringArray(columnStorageKey);
+    applyHiddenColumns(hiddenColumns);
+
+    toggles.forEach(toggle => {
+        toggle.addEventListener("change", () => {
+            hiddenColumns = toggles.filter(item => !item.checked).map(item => item.dataset.columnToggle);
+            storeStringArray(columnStorageKey, hiddenColumns);
+            applyHiddenColumns(hiddenColumns);
+        });
+    });
+
+    document.querySelector(".reset-columns").addEventListener("click", () => {
+        hiddenColumns = [];
+        storeStringArray(columnStorageKey, hiddenColumns);
+        applyHiddenColumns(hiddenColumns);
+    });
+
+    document.querySelectorAll(".delete-node:not(:disabled)").forEach(button => {
+        button.addEventListener("click", async () => {
+            const row = button.closest("[data-node-row]");
+            const nodeID = row.dataset.nodeRow;
+            const name = row.querySelector(".name-input").value.trim();
+            const label = name || nodeID;
+            const confirmed = window.confirm(
+                `Delete ${label}? This removes the inactive node record. Its proxy account stays, and the row will return if the node reconnects.`
+            );
+            if (!confirmed) return;
+
+            const status = row.querySelector(".action-status");
+            button.disabled = true;
+            status.textContent = "Deleting…";
+
+            try {
+                const response = await fetch("/admin/nodes/delete", {
+                    method: "POST",
+                    credentials: "same-origin",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "X-Turbo-Admin-Action": "delete-node"
+                    },
+                    body: JSON.stringify({node_id: nodeID})
+                });
+                const isJSON = (response.headers.get("content-type") || "").includes("application/json");
+                const result = isJSON ? await response.json() : {};
+                if (!response.ok) throw new Error(result.error || "Delete failed");
+
+                row.remove();
+            } catch (error) {
+                status.textContent = error instanceof Error ? error.message : "Delete failed";
+                button.disabled = false;
+            }
+        });
+    });
+
+    document.querySelectorAll(".last-seen").forEach(element => {
+        const timestamp = new Date(element.dateTime);
+        if (Number.isNaN(timestamp.getTime())) return;
+        element.textContent = new Intl.DateTimeFormat(undefined, {
+            year: "numeric",
+            month: "short",
+            day: "numeric",
+            hour: "numeric",
+            minute: "2-digit",
+            second: "2-digit",
+            timeZoneName: "short"
+        }).format(timestamp);
+        element.title = new Intl.DateTimeFormat(undefined, {
+            dateStyle: "full",
+            timeStyle: "long"
+        }).format(timestamp);
+    });
+
+    document.querySelectorAll(".name-form").forEach(form => {
+        const input = form.querySelector(".name-input");
+        const button = form.querySelector(".save-name");
+        const status = form.querySelector(".save-status");
+        input.dataset.savedValue = input.value;
+
+        form.addEventListener("submit", async event => {
+            event.preventDefault();
+            const maxLength = Number(input.dataset.maxLength);
+            if (Array.from(input.value).length > maxLength) {
+                status.classList.add("error");
+                status.textContent = `Name must be at most ${maxLength} characters`;
+                input.focus();
+                return;
+            }
+            button.disabled = true;
+            status.classList.remove("error");
+            status.textContent = "Saving…";
+
+            try {
+                const response = await fetch("/admin/nodes/name", {
+                    method: "POST",
+                    credentials: "same-origin",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "X-Turbo-Admin-Action": "update-node-name"
+                    },
+                    body: JSON.stringify({node_id: form.dataset.nodeId, name: input.value})
+                });
+                const isJSON = (response.headers.get("content-type") || "").includes("application/json");
+                const result = isJSON ? await response.json() : {};
+                if (!response.ok) throw new Error(result.error || "Save failed");
+                input.dataset.savedValue = result.name;
+                status.textContent = "Saved";
+            } catch (error) {
+                status.classList.add("error");
+                status.textContent = error instanceof Error ? error.message : "Save failed";
+            } finally {
+                button.disabled = false;
+            }
+        });
+    });
+
+    window.setInterval(() => {
+        const hasUnsavedName = Array.from(document.querySelectorAll(".name-input"))
+            .some(input => input.value !== input.dataset.savedValue);
+        const isSavingName = Array.from(document.querySelectorAll(".save-name"))
+            .some(button => button.disabled);
+        const isDeletingNode = Array.from(document.querySelectorAll(".delete-node"))
+            .some(button => button.disabled && button.dataset.active === "false");
+        if (!hasUnsavedName && !isSavingName && !isDeletingNode) window.location.reload();
+    }, 15000);
+})();
+</script>
 </body>
 </html>

@@ -1,6 +1,7 @@
 package database
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -11,8 +12,12 @@ import (
 
 var DB *sqlx.DB
 
+var ErrNodeNotFound = errors.New("node not found")
+var ErrNodeNotDeletable = errors.New("node is active or no longer exists")
+
 type NodeRecord struct {
 	ID            string    `db:"id"`
+	Name          string    `db:"name"`
 	RemoteAddr    string    `db:"remote_addr"`
 	Transport     string    `db:"transport"`
 	OutboundBytes uint64    `db:"outbound_bytes"`
@@ -56,6 +61,7 @@ func migrate() error {
 	_, err := DB.Exec(`
 		CREATE TABLE IF NOT EXISTS nodes (
 			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL DEFAULT '',
 			remote_addr TEXT NOT NULL,
 			transport TEXT NOT NULL,
 			outbound_bytes BIGINT NOT NULL DEFAULT 0,
@@ -70,7 +76,8 @@ func migrate() error {
 
 	_, err = DB.Exec(`
 		ALTER TABLE nodes
-		ADD COLUMN IF NOT EXISTS outbound_bytes BIGINT NOT NULL DEFAULT 0;
+		ADD COLUMN IF NOT EXISTS outbound_bytes BIGINT NOT NULL DEFAULT 0,
+		ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT '';
 
 		ALTER TABLE nodes
 		DROP COLUMN IF EXISTS active_conns,
@@ -158,13 +165,60 @@ func ListNodes(limit int) ([]NodeRecord, error) {
 
 	var nodes []NodeRecord
 	err := DB.Select(&nodes, `
-		SELECT id, remote_addr, transport, outbound_bytes,
+		SELECT id, name, remote_addr, transport, outbound_bytes,
 		       connected_at, last_seen_at, is_active
 		FROM nodes
 		ORDER BY last_seen_at DESC
 		LIMIT $1
 	`, limit)
 	return nodes, err
+}
+
+func UpdateNodeName(id string, name string) error {
+	if DB == nil {
+		return fmt.Errorf("database is not initialized")
+	}
+
+	result, err := DB.Exec(`
+		UPDATE nodes
+		SET name = $2
+		WHERE id = $1
+	`, id, name)
+	if err != nil {
+		return err
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return ErrNodeNotFound
+	}
+	return nil
+}
+
+func DeleteInactiveNode(id string) error {
+	if DB == nil {
+		return fmt.Errorf("database is not initialized")
+	}
+
+	result, err := DB.Exec(`
+		DELETE FROM nodes
+		WHERE id = $1 AND is_active = false
+	`, id)
+	if err != nil {
+		return err
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rowsAffected == 0 {
+		return ErrNodeNotDeletable
+	}
+	return nil
 }
 
 func EnsureProxyUserForNode(node NodeRecord) error {

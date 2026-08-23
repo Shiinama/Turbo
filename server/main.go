@@ -16,6 +16,8 @@ func main() {
 	}
 
 	http.HandleFunc("/admin/nodes", admin.AdminNodesHandler)
+	http.HandleFunc("/admin/nodes/name", admin.AdminNodeNameHandler)
+	http.HandleFunc("/admin/nodes/delete", admin.AdminNodeDeleteHandler)
 	http.HandleFunc("/node", proxy.HandleNodeWebSocket)
 	go func() {
 		httpPort := getEnv("HTTP_PORT", "8080")

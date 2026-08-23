@@ -30,7 +30,7 @@ flowchart TD
 
     ProxyBuyer --> |Sends SOCKS5 requests| ProxyServer
     Admin --> |Basic Auth| AdminUI
-    AdminUI --> |Reads node history| Postgres
+    AdminUI --> |Reads and manages node records| Postgres
 
     ProxyServer --> |Node status updates| Postgres
     ProxyServer <--> |WebSocket node messaging| ClientNode

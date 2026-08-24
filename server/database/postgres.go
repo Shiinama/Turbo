@@ -117,6 +117,25 @@ func migrate() error {
 
 		ALTER TABLE proxy_users DROP COLUMN IF EXISTS country_code;
 	`)
+	if err != nil {
+		return err
+	}
+
+	// Node traffic used to be connection-scoped and could be reset to zero on
+	// reconnect. Proxy-user usage is already cumulative, so use it as a safe
+	// lower bound when repairing existing node totals.
+	_, err = DB.Exec(`
+		UPDATE nodes AS node
+		SET outbound_bytes = proxy_usage.bytes_received
+		FROM (
+			SELECT node_id, SUM(bytes_received) AS bytes_received
+			FROM proxy_users
+			WHERE node_id != ''
+			GROUP BY node_id
+		) AS proxy_usage
+		WHERE node.id = proxy_usage.node_id
+		  AND node.outbound_bytes < proxy_usage.bytes_received
+	`)
 	return err
 }
 
@@ -134,12 +153,38 @@ func UpsertNode(record NodeRecord) error {
 		ON CONFLICT (id) DO UPDATE SET
 			remote_addr = EXCLUDED.remote_addr,
 			transport = EXCLUDED.transport,
-			outbound_bytes = EXCLUDED.outbound_bytes,
+			outbound_bytes = GREATEST(nodes.outbound_bytes, EXCLUDED.outbound_bytes),
 			last_seen_at = EXCLUDED.last_seen_at,
 			is_active = EXCLUDED.is_active
 	`, record.ID, record.RemoteAddr, record.Transport, record.OutboundBytes, record.ConnectedAt,
 		record.LastSeenAt, record.IsActive)
 	return err
+}
+
+// ActivateNode marks a node active without resetting its lifetime traffic and
+// returns the persisted total to use as the new connection's starting point.
+func ActivateNode(record NodeRecord) (uint64, error) {
+	if DB == nil {
+		return record.OutboundBytes, nil
+	}
+
+	var outboundBytes uint64
+	err := DB.Get(&outboundBytes, `
+		INSERT INTO nodes (
+			id, remote_addr, transport, outbound_bytes, connected_at,
+			last_seen_at, is_active
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, true)
+		ON CONFLICT (id) DO UPDATE SET
+			remote_addr = EXCLUDED.remote_addr,
+			transport = EXCLUDED.transport,
+			outbound_bytes = GREATEST(nodes.outbound_bytes, EXCLUDED.outbound_bytes),
+			last_seen_at = EXCLUDED.last_seen_at,
+			is_active = true
+		RETURNING outbound_bytes
+	`, record.ID, record.RemoteAddr, record.Transport, record.OutboundBytes, record.ConnectedAt,
+		record.LastSeenAt)
+	return outboundBytes, err
 }
 
 func MarkNodeInactive(id string) error {

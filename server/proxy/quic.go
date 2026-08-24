@@ -236,12 +236,15 @@ func (c *QuicClient) registerNodeID(nodeID string) error {
 		previous.Kick("duplicate node identity")
 	}
 
-	QuicMutex.Lock()
 	c.ID = nodeID
+	if err := c.Activate(); err != nil {
+		return fmt.Errorf("activate node %s: %w", nodeID, err)
+	}
+
+	QuicMutex.Lock()
 	QuicClients[c.ID] = c
 	QuicMutex.Unlock()
 
-	c.Save()
 	return nil
 }
 
@@ -330,7 +333,39 @@ func (c *QuicClient) Save() {
 		return
 	}
 
-	record := database.NodeRecord{
+	record := c.nodeRecord()
+	if err := database.UpsertNode(record); err != nil {
+		log.Printf("Failed to save node %s: %v", c.ID, err)
+	}
+
+	if err := database.EnsureProxyUserForNode(record); err != nil {
+		log.Printf("Failed to ensure proxy user for node %s: %v", c.ID, err)
+	}
+}
+
+// Activate restores the persisted lifetime traffic before the client becomes
+// available for proxy requests. A reconnect therefore continues from the last
+// saved total instead of starting the node at zero again.
+func (c *QuicClient) Activate() error {
+	if c == nil || c.ID == "" || c.Stats == nil {
+		return fmt.Errorf("node is not initialized")
+	}
+
+	record := c.nodeRecord()
+	persistedOutboundBytes, err := database.ActivateNode(record)
+	if err != nil {
+		return err
+	}
+	atomic.StoreUint64(&c.Stats.OutboundBytes, persistedOutboundBytes)
+
+	if err := database.EnsureProxyUserForNode(record); err != nil {
+		log.Printf("Failed to ensure proxy user for node %s: %v", c.ID, err)
+	}
+	return nil
+}
+
+func (c *QuicClient) nodeRecord() database.NodeRecord {
+	return database.NodeRecord{
 		ID:            c.ID,
 		RemoteAddr:    c.RemoteAddr,
 		Transport:     c.transport,
@@ -338,14 +373,5 @@ func (c *QuicClient) Save() {
 		ConnectedAt:   c.Stats.ConnectTime,
 		LastSeenAt:    time.Now(),
 		IsActive:      true,
-	}
-
-	err := database.UpsertNode(record)
-	if err != nil {
-		log.Printf("Failed to save node %s: %v", c.ID, err)
-	}
-
-	if err = database.EnsureProxyUserForNode(record); err != nil {
-		log.Printf("Failed to ensure proxy user for node %s: %v", c.ID, err)
 	}
 }

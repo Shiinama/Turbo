@@ -227,6 +227,7 @@ func TestAdminNodesTemplateRendersNewColumns(t *testing.T) {
 		`data-max-length="100"`,
 		`data-node-row="node-&lt;unsafe&gt;"`,
 		`X-Turbo-Admin-Action": "delete-node"`,
+		`Lifetime Outbound Traffic`,
 		`0.024 GB`,
 		`datetime="2026-08-23T03:20:17Z"`,
 		`Edit columns`,

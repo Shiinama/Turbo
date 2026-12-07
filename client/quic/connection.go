@@ -4,31 +4,38 @@ import (
 	"encoding/base64"
 	"log"
 	"net"
+	"time"
 )
 
-func handleConnect(msg Message) {
-	conn, err := net.Dial("tcp", msg.Addr)
+func (s *nodeSession) handleConnect(msg Message, cc *Connection) {
+	conn, err := net.DialTimeout("tcp", msg.Addr, 5*time.Second)
 	if err != nil || conn == nil {
 		log.Printf("Failed to connect to %s : %v", msg.Addr, err)
-		sendCloseMessage(msg.ID)
+		s.closeStream(msg.ID, cc)
 		return
 	}
 
-	data, _ := base64.StdEncoding.DecodeString(msg.Data)
-	_, err = conn.Write(data)
+	s.mu.Lock()
+	if s.connections[msg.ID] != cc {
+		s.mu.Unlock()
+		conn.Close()
+		return
+	}
+	cc.conn = conn
+	s.mu.Unlock()
+
+	data, err := base64.StdEncoding.DecodeString(msg.Data)
+	if err == nil && len(data) > 0 {
+		_, err = conn.Write(data)
+	}
 	if err != nil {
+		s.closeStream(msg.ID, cc)
 		return
 	}
-
-	dataChan := make(chan []byte, 100)
-	cc := &Connection{conn: conn, dataChan: dataChan}
-
-	clientMutex.Lock()
-	clientConns[msg.ID] = cc
-	clientMutex.Unlock()
-
-	SendMessage(&Message{Type: "connected", ID: msg.ID})
-
-	go relayFromConnToQuic(cc, msg.ID)
-	go relayFromChanToConn(cc, msg.ID)
+	if err := s.transport.send(&Message{Type: "connected", ID: msg.ID}); err != nil {
+		s.closeStream(msg.ID, cc)
+		return
+	}
+	go s.relayFromConnToQuic(cc, msg.ID)
+	go s.relayFromChanToConn(cc, msg.ID)
 }

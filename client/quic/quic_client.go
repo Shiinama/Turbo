@@ -23,40 +23,36 @@ type Message struct {
 }
 
 type Connection struct {
-	conn     net.Conn
-	dataChan chan []byte
+	conn        net.Conn
+	ready       chan struct{}
+	pending     [][]byte
+	queuedBytes int
 }
 
 var (
-	quicMutex   sync.Mutex
-	nodeConn    net.Conn
-	wsConn      *websocket.Conn
-	clientConns = make(map[string]*Connection)
-	clientMutex sync.Mutex
-	connected   atomic.Bool
+	activeTransport atomic.Pointer[nodeTransport]
+	connected       atomic.Bool
 )
 
 const defaultServerURL = "wss://turbo-server-production-1e29.up.railway.app/node"
 
-/* On disconnect:
-Waits for 5 seconds 2 times
-Then waits for 5 minutes forever
-*/
+const (
+	quickRetryDelay = 4 * time.Second
+	longRetryDelay  = 5 * time.Minute
+	nodeReadTimeout = 35 * time.Second
+)
 
 func ConnectQuicServer() {
 	connectionAttempts := 0
-	retryDelay := time.Second * 4
 	serverURL := getServerURL()
 
 	for {
 		transport, err := dialNodeServer(serverURL)
 		if err != nil {
 			connected.Store(false)
-			if connectionAttempts == 2 {
-				retryDelay = time.Minute * 5
-			}
 
-			log.Printf("Failed to connect to node server at %s. Retrying...", serverURL)
+			retryDelay := retryDelayForAttempt(connectionAttempts)
+			log.Printf("Failed to connect to node server at %s. Retrying in %s...", serverURL, retryDelay)
 			log.Println(err)
 			time.Sleep(retryDelay)
 			connectionAttempts++
@@ -64,144 +60,201 @@ func ConnectQuicServer() {
 		}
 		log.Printf("Connected to node server at %s", serverURL)
 
-		quicMutex.Lock()
-		nodeConn = transport.conn
-		wsConn = transport.wsConn
-		quicMutex.Unlock()
+		activeTransport.Store(transport)
 		connectionAttempts = 0
 
 		if err := announceNode(); err != nil {
 			log.Printf("Failed to announce node identity: %v", err)
-			closeNodeTransport()
+			transport.close()
 			time.Sleep(time.Second * 5)
 			continue
 		}
 		connected.Store(true)
 
-		quicReader()
+		session := nodeSession{transport: transport, connections: make(map[string]*Connection)}
+		session.readLoop()
 
 		log.Println("Node connection closed, reconnecting...")
-		connected.Store(false)
+		transport.close()
 
 		time.Sleep(time.Second * 5)
 	}
+}
+
+func retryDelayForAttempt(connectionAttempts int) time.Duration {
+	if connectionAttempts >= 2 {
+		return longRetryDelay
+	}
+	return quickRetryDelay
 }
 
 func IsConnected() bool {
 	return connected.Load()
 }
 
-func closeNodeTransport() {
-	quicMutex.Lock()
-	defer quicMutex.Unlock()
-
-	if nodeConn != nil {
-		_ = nodeConn.Close()
-		nodeConn = nil
-	}
-	if wsConn != nil {
-		_ = wsConn.Close()
-		wsConn = nil
-	}
+func (t *nodeTransport) close() {
+	activeTransport.CompareAndSwap(t, nil)
 	connected.Store(false)
+	if t.wsConn != nil {
+		t.wsConn.Close()
+	} else {
+		t.conn.Close()
+	}
 }
 
-func quicReader() {
+type nodeSession struct {
+	transport   *nodeTransport
+	mu          sync.Mutex
+	connections map[string]*Connection
+	queuedBytes int
+}
+
+func (s *nodeSession) readLoop() {
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for id, cc := range s.connections {
+			s.removeLocked(id, cc)
+		}
+	}()
 	for {
 		var msg Message
-		if err := readMessage(&msg); err != nil {
+		if err := readMessageFromTransport(&msg, s.transport.wsConn, s.transport.conn, nodeReadTimeout); err != nil {
 			log.Println("Node read error:", err)
-			clientMutex.Lock()
-			for id, cc := range clientConns {
-				cc.conn.Close()
-				close(cc.dataChan)
-				delete(clientConns, id)
-			}
-			clientMutex.Unlock()
-
 			return
 		}
-
-		log.Printf("received %+v", msg.Type)
-
 		switch msg.Type {
 		case "connect":
-			log.Println("to-to ", msg.Addr)
-			go handleConnect(msg)
+			cc := &Connection{ready: make(chan struct{}, 1)}
+			s.mu.Lock()
+			if old := s.connections[msg.ID]; old != nil {
+				s.removeLocked(msg.ID, old)
+			}
+			s.connections[msg.ID] = cc
+			s.mu.Unlock()
+			go s.handleConnect(msg, cc)
 		case "data":
-			clientMutex.Lock()
-			if cc, ok := clientConns[msg.ID]; ok {
-				if data, err := base64.StdEncoding.DecodeString(msg.Data); err == nil {
-					cc.dataChan <- data
-				}
-			}
-			clientMutex.Unlock()
-		case "close":
-			clientMutex.Lock()
-			if cc, ok := clientConns[msg.ID]; ok {
-				cc.conn.Close()
-				close(cc.dataChan)
-				delete(clientConns, msg.ID)
-			}
-			clientMutex.Unlock()
-		case "ping":
-			err := SendMessage(&Message{
-				Type: "pong",
-				ID:   msg.ID,
-			})
+			data, err := base64.StdEncoding.DecodeString(msg.Data)
 			if err != nil {
-				log.Fatal("error sending pong:", err)
+				continue
+			}
+			s.enqueue(msg.ID, data)
+		case "close":
+			s.mu.Lock()
+			if cc := s.connections[msg.ID]; cc != nil {
+				s.removeLocked(msg.ID, cc)
+			}
+			s.mu.Unlock()
+		case "ping":
+			log.Print("received ping")
+			if err := s.transport.send(&Message{Type: "pong", ID: msg.ID}); err != nil {
+				return
 			}
 		}
 	}
+}
+
+// SOCKS sends 4 KiB chunks. Buffer upload bursts without blocking heartbeats,
+// and bound retained memory both per stream and across the whole tunnel.
+const (
+	maxStreamQueueBytes  = 32 << 20
+	maxSessionQueueBytes = 96 << 20
+	maxStreamQueueFrames = 8192
+)
+
+func (s *nodeSession) enqueue(id string, data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	s.mu.Lock()
+	cc := s.connections[id]
+	if cc == nil {
+		s.mu.Unlock()
+		return
+	}
+	if cc.queuedBytes+len(data) > maxStreamQueueBytes || s.queuedBytes+len(data) > maxSessionQueueBytes || len(cc.pending) >= maxStreamQueueFrames {
+		size := cc.queuedBytes
+		s.removeLocked(id, cc)
+		s.mu.Unlock()
+		log.Printf("Closing stream %s: upload queue limit (%d bytes buffered)", id, size)
+		s.transport.send(&Message{Type: "close", ID: id})
+		return
+	}
+	cc.pending = append(cc.pending, data)
+	cc.queuedBytes += len(data)
+	s.queuedBytes += len(data)
+	if len(cc.pending) == 1 {
+		select {
+		case cc.ready <- struct{}{}:
+		default:
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *nodeSession) dequeue(cc *Connection) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(cc.pending) == 0 {
+		return nil
+	}
+	data := cc.pending[0]
+	cc.pending[0] = nil
+	cc.pending = cc.pending[1:]
+	cc.queuedBytes -= len(data)
+	s.queuedBytes -= len(data)
+	return data
+}
+
+func (s *nodeSession) removeLocked(id string, cc *Connection) {
+	delete(s.connections, id)
+	s.queuedBytes -= cc.queuedBytes
+	cc.queuedBytes = 0
+	cc.pending = nil
+	close(cc.ready)
+	if cc.conn != nil {
+		cc.conn.Close()
+	}
+}
+
+func (s *nodeSession) closeStream(id string, cc *Connection) {
+	s.mu.Lock()
+	if s.connections[id] != cc {
+		s.mu.Unlock()
+		return
+	}
+	s.removeLocked(id, cc)
+	s.mu.Unlock()
+	s.transport.send(&Message{Type: "close", ID: id})
 }
 
 func SendMessage(msg *Message) error {
-	quicMutex.Lock()
-	defer quicMutex.Unlock()
-
-	if nodeConn == nil && wsConn == nil {
-		log.Println("Cannot send message: no active node connection")
+	t := activeTransport.Load()
+	if t == nil {
 		return fmt.Errorf("no active node connection")
 	}
-
-	data, err := json.Marshal(msg)
-	if err != nil {
-		log.Printf("Failed to marshal message of type %s: %v", msg.Type, err)
-		return err
-	}
-	data = append(data, '\n')
-
-	if wsConn != nil {
-		if err := wsConn.WriteMessage(websocket.TextMessage, data); err != nil {
-			log.Printf("Error writing to node websocket: %v", err)
-			return err
-		}
-		return nil
-	}
-
-	if nodeConn != nil {
-		_, err = nodeConn.Write(data)
-		if err != nil {
-			log.Printf("Error writing to node connection: %v", err)
-			return err
-		}
-		return nil
-	}
-
-	return fmt.Errorf("no active node connection")
+	return t.send(msg)
 }
 
-func sendCloseMessage(id string) {
-	msg := Message{Type: "close", ID: id}
-	SendMessage(&msg)
-	clientMutex.Lock()
-	if cc, ok := clientConns[id]; ok {
-		cc.conn.Close()
-		close(cc.dataChan)
-		delete(clientConns, id)
+func (t *nodeTransport) send(msg *Message) error {
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return err
 	}
-	clientMutex.Unlock()
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	deadline := time.Now().Add(8 * time.Second)
+	if t.wsConn != nil {
+		if err := t.wsConn.SetWriteDeadline(deadline); err != nil {
+			return err
+		}
+		return t.wsConn.WriteMessage(websocket.TextMessage, append(data, '\n'))
+	}
+	if err := t.conn.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	_, err = t.conn.Write(append(data, '\n'))
+	return err
 }
 
 func getServerURL() string {
@@ -215,8 +268,9 @@ func getServerURL() string {
 }
 
 type nodeTransport struct {
-	conn   net.Conn
-	wsConn *websocket.Conn
+	writeMu sync.Mutex
+	conn    net.Conn
+	wsConn  *websocket.Conn
 }
 
 func dialNodeServer(serverURL string) (*nodeTransport, error) {
@@ -236,13 +290,11 @@ func dialNodeServer(serverURL string) (*nodeTransport, error) {
 	return &nodeTransport{conn: conn}, nil
 }
 
-func readMessage(msg *Message) error {
-	quicMutex.Lock()
-	currentWS := wsConn
-	currentConn := nodeConn
-	quicMutex.Unlock()
-
+func readMessageFromTransport(msg *Message, currentWS *websocket.Conn, currentConn net.Conn, timeout time.Duration) error {
 	if currentWS != nil {
+		if err := currentWS.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+			return fmt.Errorf("set websocket read deadline: %w", err)
+		}
 		_, data, err := currentWS.ReadMessage()
 		if err != nil {
 			return err
@@ -251,6 +303,9 @@ func readMessage(msg *Message) error {
 	}
 
 	if currentConn != nil {
+		if err := currentConn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+			return fmt.Errorf("set connection read deadline: %w", err)
+		}
 		return json.NewDecoder(currentConn).Decode(msg)
 	}
 	return fmt.Errorf("no active node connection")
